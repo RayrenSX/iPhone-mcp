@@ -7,10 +7,37 @@ from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch, Mock
 
-from iphonemirror_mcp.setup import ASSET, SetupFailure, SetupGate, SetupJobs, checksum, driver_id, driver_events
+from iphonemirror_mcp.setup import ASSET, SetupFailure, SetupGate, SetupJobs, checksum, driver_id, driver_events, verify_driver
 
 
 class SetupTests(unittest.TestCase):
+    def test_markerless_driver_requires_published_hash(self):
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / "iPhoneMirror.exe"
+            driver = exe.with_name("iPhoneMirror.Driver.exe")
+            driver.write_bytes(b"unknown driver")
+            with self.assertRaisesRegex(SetupFailure, "DRIVER_CLI_UPGRADE_REQUIRED"):
+                verify_driver(exe)
+            with patch("iphonemirror_mcp.setup.hashlib.file_digest") as digest:
+                pin = Path(__file__).parents[1] / "src/iphonemirror_mcp/mirract.json"
+                digest.return_value.hexdigest.return_value = json.loads(pin.read_text())["driverSha256"]
+                verify_driver(exe)
+                digest.assert_called_once()
+
+    def test_bad_runtime_override_is_actionable_without_downloading(self):
+        def invalid_runtime():
+            raise RuntimeError("RUNTIME_PATH_INVALID: private-path")
+
+        jobs = SetupJobs(invalid_runtime)
+        with patch('iphonemirror_mcp.setup.SetupGate', return_value=nullcontext()), patch(
+            'iphonemirror_mcp.setup.install_runtime') as install, patch('iphonemirror_mcp.setup.driver_events') as drivers:
+            result = self.finish(jobs, jobs.begin())
+        self.assertEqual(result['errorCode'], 'RUNTIME_PATH_INVALID')
+        self.assertEqual(result['actionRequired'], 'configure_runtime_path')
+        self.assertNotIn('private-path', json.dumps(result))
+        install.assert_not_called()
+        drivers.assert_not_called()
+
     def test_driver_launch_restores_windir_in_filtered_client_environment(self):
         import win32api
         with tempfile.TemporaryDirectory() as directory:

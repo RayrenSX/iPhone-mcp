@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from unittest.mock import patch
 
 import httpx
 
@@ -108,6 +109,71 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(self.api.acquire("a", 30), self.api.acquire("a", 30))
         self.assertNotIn("X-Control-Session", self.requests[0].headers)
         self.assertEqual(self.requests[1].headers["X-Control-Session"], "secret-session")
+
+    async def test_device_hub_does_not_dispatch_under_a_replacement_lease(self):
+        self.handler = self.lease_response
+        await self.api.acquire("a", 30)
+        replacement = "b" * 64
+
+        def revoked(request):
+            if request.url.path.endswith("/control/acquire"):
+                return httpx.Response(200, json={"sessionToken": replacement})
+            return httpx.Response(204)
+
+        self.handler = revoked
+        with self.assertRaisesRegex(RuntimeError, "renewal changed the control session"):
+            await self.api.managed_request("a", "/hub/launch", {"bundleId": "com.example.app"})
+        self.assertEqual([request.url.path.rsplit("/", 1)[-1] for request in self.requests],
+                         ["acquire", "acquire", "release"])
+        self.assertEqual(self.requests[-1].headers["X-Control-Session"], replacement)
+        self.assertNotIn("a", self.api.sessions)
+
+    async def test_explicit_renewal_retains_replacement_only_for_failed_cleanup(self):
+        self.handler = self.lease_response
+        await self.api.acquire("a", 30)
+        replacement = "b" * 64
+
+        def revoked(request):
+            if request.url.path.endswith("/control/acquire"):
+                return httpx.Response(200, json={"sessionToken": replacement})
+            return httpx.Response(503, json={"error": {"code": "UNAVAILABLE", "message": "cleanup failed"}})
+
+        self.handler = revoked
+        with self.assertRaisesRegex(RuntimeError, "renewal changed the control session"):
+            await self.api.acquire("a", 30)
+        with self.assertRaisesRegex(RuntimeError, "CONTROL_REQUIRED"):
+            await self.api.input("a", "tap", x=0, y=0)
+        with self.assertRaisesRegex(RuntimeError, "CONTROL_REQUIRED"):
+            await self.api.acquire("a", 30)
+        self.assertEqual(len(self.requests), 3)
+        self.handler = self.lease_response
+        self.assertEqual(await self.api.release("a"), {"status": "released"})
+        self.assertEqual(self.requests[-1].headers["X-Control-Session"], replacement)
+        self.assertNotIn("a", self.api.sessions)
+
+    async def test_device_hub_renews_the_original_lease_during_a_long_request(self):
+        self.handler = self.lease_response
+        await self.api.acquire("a", 5)
+        original_request = self.api.request
+        renewed = asyncio.Event()
+        mutations = []
+
+        async def request(method, path, body=None, **options):
+            if path.endswith("/hub/uninstall_app"):
+                mutations.append(options["headers"]["X-Control-Session"])
+                await asyncio.wait_for(renewed.wait(), timeout=4)
+                return {"status": "uninstalled"}
+            result = await original_request(method, path, body, **options)
+            if path.endswith("/control/acquire") and len(self.requests) == 3:
+                renewed.set()
+            return result
+
+        with patch.object(self.api, "request", request):
+            result = await self.api.managed_request("a", "/hub/uninstall_app", {"bundleId": "com.example.app"})
+        self.assertEqual(result, {"status": "uninstalled"})
+        self.assertEqual(mutations, ["secret-session"])
+        self.assertEqual([r.headers.get("X-Control-Session") for r in self.requests],
+                         [None, "secret-session", "secret-session"])
 
 
 class ConfigurationTests(unittest.TestCase):

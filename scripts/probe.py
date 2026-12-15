@@ -12,12 +12,15 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from PIL import Image
 
+from iphonemirror_mcp.credentials import client_overrides
+
 
 async def run(args):
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     plan = json.loads(Path(args.plan).read_text(encoding="utf-8")) if args.plan else [{"tool": "snapshot", "args": {"language": "en-US", "max_width": 0}}]
-    params = StdioServerParameters(command=sys.executable, args=["-m", "iphonemirror_mcp", "--local-key-store"])
+    params = StdioServerParameters(command=sys.executable, args=["-m", "iphonemirror_mcp", "--local-key-store"],
+                                  env=client_overrides())
     report = []
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=40)) as session:

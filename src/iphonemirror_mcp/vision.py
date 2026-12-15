@@ -16,14 +16,22 @@ class Frame:
 
 
 async def capture(api, device_id: str) -> Frame:
-    # Guard against a geometry change while the screenshot request is in flight.
-    before = await api.request("GET", api.path(device_id, "/status"))
-    png = await api.request("GET", api.path(device_id, "/screenshot"), binary=True)
+    # Older hosts need two status samples. Learn header support from a real
+    # frame, and reject a missing header if we skipped the first sample.
+    before = None
+    if not getattr(api, "versioned_screenshots", False):
+        before = await api.request("GET", api.path(device_id, "/status"))
+    png, version = await api.request("GET", api.path(device_id, "/screenshot"),
+                                     binary=True, with_geometry=True)
+    api.versioned_screenshots = bool(version)
     after = await api.request("GET", api.path(device_id, "/status"))
     with Image.open(io.BytesIO(png)) as image:
         width, height = image.size
     geometry = after["geometry"]
-    if (before["geometry"]["version"] != geometry["version"]
+    if (not geometry.get("version")
+            or (before is None and not version)
+            or (version is not None and version != geometry["version"])
+            or (before is not None and before["geometry"]["version"] != geometry["version"])
             or (width, height) != (geometry["width"], geometry["height"])):
         raise RuntimeError("GEOMETRY_CHANGED: capture again before operating")
     return Frame(png, after, width, height)

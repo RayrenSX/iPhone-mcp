@@ -1,7 +1,10 @@
 # Headless driver installation validation
 
+> Historical evidence from 2026-10-10, not a current installation checklist.
+> See [setup](SETUP.md) for current steps and [the validation index](README.md#验证记录) for scope.
+
 Validated on 2026-10-10 in the Windows 11 evaluation VirtualBox guest used by
-CLEAN_FIRST_USE_VALIDATION.md. The restored baseline had zero Apple/libusb driver
+[the clean first-use report](CLEAN_FIRST_USE_VALIDATION.md). The restored baseline had zero Apple/libusb driver
 packages, no iPhoneMirror and no MCP installation. No host drivers were reinstalled.
 
 The candidate native package contained managementVersion=1 and driverSetupVersion=1.

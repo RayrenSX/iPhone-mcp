@@ -9,12 +9,29 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $sourceRoot = (Resolve-Path -LiteralPath $SourcePath).Path
 $baseRuntime = (Resolve-Path -LiteralPath $BaseRuntimePath).Path
-$outputRoot = [IO.Path]::GetFullPath($OutputPath)
+$outputRoot = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath))
 $patchRoot = Join-Path $repoRoot 'runtime-patches'
 if (Test-Path -LiteralPath $outputRoot) { throw 'OutputPath must be a new directory.' }
-if (-not (Test-Path -LiteralPath (Join-Path $baseRuntime 'mcp-runtime.json'))) { throw 'Select the complete runtime-v0.2.1 app folder.' }
-foreach ($name in @('iPhoneMirror.Core.dll', 'iPhoneMirror.UsbConfigurationSwitch.exe', 'libusb-1.0.dll', 'libusb0.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $baseRuntime $name))) { throw "Base runtime is incomplete: missing $name. Select a complete working app installation." }
+# Resolve junctions as well as relative paths before checking containment.
+# The supplied build interpreter is required later for the bridge build too.
+& $Python -c 'from pathlib import Path; import sys; sys.exit(42 if Path(sys.argv[2]).resolve().is_relative_to(Path(sys.argv[1]).resolve()) else 0)' $baseRuntime $outputRoot
+if ($LASTEXITCODE -eq 42) {
+    throw 'OutputPath must be outside BaseRuntimePath to avoid copying the output into itself.'
+}
+if ($LASTEXITCODE -ne 0) { throw 'Cannot validate build paths. Select a working Python 3.11+ interpreter.' }
+if (-not (Test-Path -LiteralPath (Join-Path $baseRuntime 'mcp-runtime.json') -PathType Leaf)) { throw 'Select the complete runtime-v0.2.1 app folder.' }
+$marker = Get-Content -LiteralPath (Join-Path $baseRuntime 'mcp-runtime.json') -Raw | ConvertFrom-Json
+if ($marker.managementVersion -ne 1 -or $marker.driverSetupVersion -ne 1) {
+    throw 'Base runtime must support managementVersion=1 and driverSetupVersion=1.'
+}
+foreach ($name in @('iPhoneMirror.exe', 'iPhoneMirror.Driver.exe', 'iPhoneMirror.Core.dll',
+    'iPhoneMirror.UsbConfigurationSwitch.exe', 'libusb-1.0.dll', 'libusb0.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll',
+    'tools/iUsbBridge.exe', 'tools/iUsbBridge.runtime.json', 'Wireless/airplay2dll.dll', 'Wireless/avcodec-58.dll',
+    'Wireless/avutil-56.dll', 'Wireless/swresample-3.dll', 'Wireless/swscale-5.dll')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $baseRuntime $name) -PathType Leaf)) { throw "Base runtime is incomplete: missing $name. Select a complete working app installation." }
+}
+if (-not (Test-Path -LiteralPath (Join-Path $baseRuntime 'tools/_internal') -PathType Container)) {
+    throw 'Base runtime is incomplete: missing tools/_internal.'
 }
 if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot 'src/App/MainWindow.AutomationManagement.cs'))) { throw 'Select the complete runtime-v0.2.1 corresponding source.' }
 
@@ -85,7 +102,6 @@ try {
         '-c', 'Release', "-p:UsbBridgeRoot=$toolOutput", '--', '--automation-api')
 } finally { Pop-Location }
 Copy-Item -LiteralPath (Join-Path $nativeOutput 'iPhoneMirror.exe') -Destination (Join-Path $appOutput 'iPhoneMirror.exe') -Force
-$marker = Get-Content -LiteralPath (Join-Path $baseRuntime 'mcp-runtime.json') -Raw | ConvertFrom-Json
 $marker | Add-Member -NotePropertyName onDemandCaptureVersion -NotePropertyValue 1 -Force
 [IO.File]::WriteAllText((Join-Path $appOutput 'mcp-runtime.json'), ($marker | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
 Write-Host "Built and tested on-demand runtime: $appOutput"

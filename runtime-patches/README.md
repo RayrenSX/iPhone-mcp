@@ -1,5 +1,27 @@
 # Background device runtime source
 
+[Documentation index](../docs/README.md) · [Setup](../docs/SETUP.md) · [Capture modes](../docs/CAPTURE_MODES.md)
+
+This directory contains native source supplements, not a standalone app installation.
+The Python MCP package and native runtime have separate upgrade paths.
+For Device Hub and native OCR use `scripts/bootstrap.ps1 -Mirract` with the
+[official Mirract 1.8.5 release](https://github.com/RayrenSX/iPhoneMirror/releases/tag/v1.8.5).
+It uses continuous capture, its own headless driver and five Hub button actions.
+The patches below target the repository's
+[runtime-v0.2.1 release](https://github.com/RayrenSX/iPhone-mcp/releases/tag/runtime-v0.2.1).
+Do not apply them to Mirract 1.8.5.
+
+| Native package | Included features |
+|---|---|
+| Original runtime-v0.2.0 | Background management and continuous capture |
+| Published runtime-v0.2.1 | Management, phone shortcuts and headless driver setup |
+| runtime-v0.2.1 plus on-demand patch | All above plus individual USB screenshots without continuous video |
+
+For these legacy packages, management requires managementVersion=1 in mcp-runtime.json. Headless drivers require
+driverSetupVersion=1. The on-demand build adds onDemandCaptureVersion=1 and the app
+reports that capability. Markers describe an actual built payload: editing a marker
+alone cannot add an endpoint or bridge implementation.
+
 ## On-demand screenshots and direct control
 
 The current MCP defaults to `capture_mode=on_demand`, while `enable_control=true`
@@ -25,14 +47,18 @@ Wireless/AirPlay still uses the explicit legacy mode.
 
 To build, extract the complete runtime-v0.2.1 source and select a complete working
 app installation as the base runtime (including the native Core/USB DLLs and bridge payload).
-The build rejects an incomplete payload before changing the source. Use Windows x64,
-.NET SDK 10.0.301 and a dedicated Python 3.13 build
+Choose a new output directory outside the base runtime; relative output paths use the
+current PowerShell location. The build checks the runtime marker, native libraries,
+bridge payload and wireless libraries before changing the source. Use Windows x64,
+.NET SDK 10.0.301, Git on PATH and a dedicated Python 3.13 build
 environment. The script applies the patch (or checks that it is already applied), copies
 `ondemand_screenshot.py`, installs the pinned bridge build dependencies in the supplied
 Python environment, builds both the bridge and app, regenerates the bridge integrity
 manifest, and runs the native API tests. It keeps the base runtime intact.
 
 ```powershell
+# Create a dedicated bridge-build environment with an installed Python 3.13.
+py -3.13 -m venv C:/build/python
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-ondemand-runtime.ps1 `
   -SourcePath C:/build/runtime-source `
   -BaseRuntimePath C:/build/runtime/app `
@@ -47,20 +73,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup.ps1 `
   -MirrorPath C:/build/ondemand-runtime/app/iPhoneMirror.exe -CaptureMode on_demand
 ```
 
-Refresh MCP or open a new session to load the new startup argument/default. Verify
+Refresh MCP or open a new session to load the current server implementation. The setup
+mode prepares the device once; it does not change the MCP tool's default. Verify
 `start_iphonemirror`, `get_device_status` and a fresh `snapshot`; the expected state is
 `capturing=false`, screenshot capability true and control available. The screenshot
 and lease checks alone do not verify the phone's response to input.
 
-The MCP management tools require the runtime distributed in this repository's
-`runtime-v0.2.0` Release. The earlier upstream v1.8.5-pre2 app does not have these
+## Background management source
+
+The MCP management tools were introduced in this repository's runtime-v0.2.0
+and are also included in runtime-v0.2.1. The earlier upstream v1.8.5-pre2 app does not have these
 management endpoints or background startup behavior.
 
 This runtime is based on GPL-3.0-only iPhoneMirror at the exact public commit
-`829c5919f25718efc91f3fae4ee1e808f193964d`:
-https://github.com/RayrenSX/iPhoneMirror/tree/829c5919f25718efc91f3fae4ee1e808f193964d
+[`829c5919f25718efc91f3fae4ee1e808f193964d`](https://github.com/RayrenSX/iPhoneMirror/tree/829c5919f25718efc91f3fae4ee1e808f193964d).
 
-`iphonemirror-management.patch` contains all native source changes. The Release
+`iphonemirror-management.patch` contains the original background-management changes;
+shortcuts, headless drivers and on-demand screenshots are described in their own sections.
+The Release
 also provides the complete corresponding patched source archive, including upstream
 build scripts, license and third-party notices. Native library/bridge binaries in
 the Windows runtime are retained from the upstream v1.8.5-pre2 official ZIP.
@@ -105,6 +135,8 @@ Keep the rebuilt executable with the runtime's existing native libraries, bridge
 and `mcp-runtime.json`; close the previous app normally and use
 `scripts/setup.ps1 -MirrorPath <rebuilt-runtime/iPhoneMirror.exe>` to select it.
 The original runtime-v0.2.0 download does not include this supplemental patch.
+runtime-v0.2.1 already includes it; do not reapply it to that release's corresponding source.
+For on-demand screenshots start from the complete v0.2.1 source and use the build workflow above.
 
 Validation from this MCP checkout:
 
@@ -123,8 +155,8 @@ the phone UI changed; verify a fresh screenshot after an explicitly authorized a
 ## Headless driver setup
 
 Add `FirstRunDriverHost.cs` to the corresponding native source alongside the
-management/shortcut changes. It adds `--first-run-pipe <nonce> diagnose|prepare
-<serial>` to the driver executable; no driver-manager window is opened. Communication
+management/shortcut changes. It adds `--first-run-pipe <nonce> <operation> <serial>`
+to the driver executable, where setup uses diagnose or prepare; no driver-manager window is opened. Communication
 uses a private current-user pipe. Apple MSI uses `/quiet /norestart`; existing
 signature checks, elevation, snapshot and rollback remain in force. Healthy
 components are preserved, missing components installed, and unhealthy filters repaired.
@@ -138,8 +170,9 @@ dotnet publish src/DriverInstaller/iPhoneMirror.DriverInstaller.csproj -c Releas
 Place the rebuilt iPhoneMirror.Driver.exe beside the rebuilt app, then add
 `"driverSetupVersion": 1` to mcp-runtime.json only for this rebuilt package.
 The original runtime-v0.2.0 lacks this entry point. runtime-v0.2.1 includes the
-rebuilt driver with this marker and complete corresponding source. Actual missing
-driver installation and healthy reinspection are recorded in docs/HEADLESS_DRIVER_VALIDATION.md.
+rebuilt driver with this marker and complete corresponding source. Do not re-add
+the host to v0.2.1 source. Actual missing driver installation and healthy reinspection
+are recorded in [the driver validation report](../docs/HEADLESS_DRIVER_VALIDATION.md).
 
 MCP `prepare_iphone_environment` starts a background job; `get_setup_status`
 returns progress, sanitized error codes, and human actions. The calling AI must

@@ -1,5 +1,9 @@
 # On-demand screenshots with direct USB control
 
+> Historical validation of a supplemental build. Tool-catalog observations below describe
+> that test session, not the current chat. See [capture modes](CAPTURE_MODES.md) and
+> [setup](SETUP.md) for current defaults and installation.
+
 Validated on Windows x64 with a USB iPhone running iOS 18.7.8 on 2026-10-16.
 This uses the supplemental on-demand native patch and screenshot-capable control
 bridge, not the unmodified runtime-v0.2.1 executable.
@@ -16,7 +20,7 @@ release succeeded and restored acquired=false. No phone input was sent, so these
 checks verify observation and control availability, not actual touch/UI effects.
 Doctor exited 0 with screenshot=true, ocr=true and controlReady=true.
 
-The existing chat retains its loaded older MCP startup implementation, which
+The chat used during this validation retained its loaded older MCP startup implementation, which
 incorrectly returns devicePrepared=false because it requires continuous capture.
 Its native preparation result and snapshot/status already show the correct state.
 A fresh stdio session loads the new readiness logic and returns true. Refresh MCP

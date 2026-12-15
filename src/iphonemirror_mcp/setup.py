@@ -111,6 +111,24 @@ def install_runtime(progress, proxy=None):
     return apps[0]
 
 
+def verify_driver(exe):
+    marker_path = exe.parent / "mcp-runtime.json"
+    if marker_path.is_file():
+        marker = json.loads(marker_path.read_text(encoding="utf-8-sig"))
+        if isinstance(marker, dict) and marker.get("driverSetupVersion") == 1:
+            return
+    else:
+        # Official Mirract portable builds have no MCP marker. Only recognize
+        # the exact published driver, never infer CLI support from Hub access.
+        pin = json.loads(Path(__file__).with_name("mirract.json").read_text(encoding="utf-8"))
+        driver = exe.parent / "iPhoneMirror.Driver.exe"
+        if driver.is_file():
+            with driver.open("rb") as image:
+                if hashlib.file_digest(image, "sha256").hexdigest() == pin["driverSha256"]:
+                    return
+    raise SetupFailure("DRIVER_CLI_UPGRADE_REQUIRED")
+
+
 def driver_events(exe, operation, serial=""):
     """Same-user private pipe; the driver owns signature checks, UAC and rollback."""
     import win32api
@@ -119,9 +137,7 @@ def driver_events(exe, operation, serial=""):
     import win32security
     import pywintypes
 
-    marker = json.loads((exe.parent / "mcp-runtime.json").read_text(encoding="utf-8-sig"))
-    if marker.get("driverSetupVersion") != 1:
-        raise SetupFailure("DRIVER_CLI_UPGRADE_REQUIRED")
+    verify_driver(exe)
     token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), 8)
     sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
     token.Close()
@@ -141,6 +157,7 @@ def driver_events(exe, operation, serial=""):
         # MCP SDK clients deliberately pass a small environment. WPF's font
         # initialization requires windir even when SYSTEMROOT is present.
         environment = dict(os.environ)
+        environment.pop("IPHONEMIRROR_API_KEY", None)
         environment["windir"] = win32api.GetWindowsDirectory()
         process = subprocess.Popen([str(exe.parent / "iPhoneMirror.Driver.exe"),
             "--first-run-pipe", name, operation, serial], stdin=subprocess.DEVNULL,
@@ -228,6 +245,8 @@ class SetupJobs:
                 try:
                     exe = self.resolve()
                 except RuntimeError as error:
+                    if str(error).startswith("RUNTIME_PATH_INVALID"):
+                        raise SetupFailure("RUNTIME_PATH_INVALID") from None
                     if not str(error).startswith("RUNTIME_NOT_INSTALLED"):
                         raise SetupFailure("RUNTIME_UPGRADE_REQUIRED") from None
                     exe = install_runtime(update, proxy)
@@ -281,6 +300,7 @@ class SetupJobs:
                 update(state="failed", errorCode=code, retryAllowed=code == "RUNTIME_DOWNLOAD_FAILED",
                        actionRequired="wait_for_existing_installation" if code == "SETUP_BUSY" else
                        "confirm_uac" if code == "UAC_CANCELLED" else
+                       "configure_runtime_path" if code == "RUNTIME_PATH_INVALID" else
                        "upgrade_runtime" if code in ("DRIVER_CLI_UPGRADE_REQUIRED", "RUNTIME_UPGRADE_REQUIRED") else
                        "diagnose_installation")
             except Exception:

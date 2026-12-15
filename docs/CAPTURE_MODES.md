@@ -1,27 +1,40 @@
-# 屏幕观察模式
+# 屏幕采集模式
 
-`start_iphonemirror` 提供两个模式，AI 根据任务在 `capture_mode` 中选择：
+[文档导航](README.md) · [安装与排错](SETUP.md) · [工具参考](TOOLS.md)
 
-| 模式 | 工作方式 | 优点 | 缺点 | 适合场景 |
-|---|---|---|---|---|
-| `on_demand`（默认） | 不建立持续视频流，需要观察时通过 USB 控制通道请求一张 PNG | 空闲时省去视频传输、解码和帧缓存工作 | 每次观察需要设备截图往返；需要按需截图补丁、USB、Developer Mode 和 DDI | 动作前后确认画面、低频 OCR、减少后台视频开销 |
-| `continuous` | 建立持续采集会话并保留最新视频帧 | 截图可读取已有帧；适合高频观察和动画检测；可打开独立预览；兼容旧运行时 | 观察间隙仍有视频传输、解码和帧缓存开销 | 高频读取画面、跟踪动画、等待画面变化或打开投屏预览 |
+`start_iphonemirror` 通过 `capture_mode` 选择采集方式。两种模式默认都隐藏应用窗口、
+准备直接控制；启动和截图本身不向手机发送输入。
 
-上述开销和响应差异来自工作方式，尚未量化 CPU、内存、耗电或截图延迟。两种模式启动时都隐藏窗口；持续采集也可以完全在后台运行。单次快照和 OCR 不是连续视频分析，仍可能错过两次观察之间的短暂画面。
+| 模式 | 工作方式 | 条件与开销 | 适合场景 |
+|---|---|---|---|
+| `on_demand` | 不建立持续视频流，观察时通过 USB 控制通道请求单张 PNG | 需要按需截图补丁、USB、Developer Mode 和 DDI；空闲时没有持续视频传输/解码，每次截图有设备往返 | 动作前后确认、低频 OCR |
+| `continuous` | 建立持续采集会话并保留最新视频帧 | 兼容发布运行包；观察间隙仍有视频传输/解码和帧缓存工作 | 高频观察、动画变化检测、可见预览 |
 
-MCP 工具默认 `on_demand`；安装脚本为了兼容当前发布运行包，默认显式选择 `continuous`，也可通过 `-CaptureMode on_demand` 安装补丁运行包。安装时会显示所选模式，之后用户仍可以通过 AI 切换。
+上述性能差异来自工作方式，尚未量化 CPU、内存、耗电或截图延迟。单次截图/OCR 仍可能错过
+两次观察之间的短暂画面；持续采集也不等于模型持续分析视频。
 
-用户可以直接对 AI 说：
+## 运行包与默认值
 
-- “用按需截图模式，保留控屏。” → `capture_mode="on_demand"`
-- “切到持续采集模式，方便频繁看画面。” → `capture_mode="continuous"`
-- “帮我选，主要是偶尔截图、点击和输入。” → AI 简述取舍并选择 `on_demand`。
+| 入口或运行包 | 模式/能力 |
+|---|---|
+| `start_iphonemirror` | 默认 `capture_mode="on_demand"`、`enable_control=true` |
+| `scripts/start-runtime.py` | 默认 `--mode on_demand`；发布包需要显式 `--mode continuous` |
+| `scripts/bootstrap.ps1`、`scripts/setup.ps1` | 默认 `-CaptureMode continuous`，仅用于本次准备，不改写 MCP 默认值 |
+| 发布 `runtime-v0.2.1` | 包含后台管理、系统动作、无界面驱动入口；不包含按需截图补丁 |
+| `runtime-v0.2.1` + 按需补丁 | 支持两种模式；应用状态报告 `onDemandCaptureVersion=1` |
+| 官方 Mirract 1.8.5 | 使用 `continuous`，支持 Device Hub、原生 OCR、截图几何版本头。通过 `bootstrap.ps1 -Mirract` 安装或[登记已有构建](SETUP.md#接入带-device-hub-的运行包) |
+| 原始 `runtime-v0.2.0` | 有后台管理，缺少后续快捷动作、无界面驱动和按需补丁，不用于新安装 |
 
-AI 优先遵循用户选择；没有偏好时再按任务选择，缺少按需截图支持时说明原因，不静默改用持续采集。切换前释放控制租约，切回按需模式前关闭该设备预览；启动后检查返回的 `capture_mode`、设备状态和新快照。
+构建补丁见[运行时指南](../runtime-patches/README.md#on-demand-screenshots-and-direct-control)。
+未打补丁时请求 `on_demand` 会返回 `RUNTIME_UPGRADE_REQUIRED`，不会静默改成持续采集。
+`continuous` 仍要求具有后台管理能力的运行包，不能让更早的上游应用获得缺失的 API。
 
-AI 选择规则：只需要在动作前后确认画面时用 `on_demand`；需要每秒多次观察、跟踪动画或实时预览时用 `continuous`。两种模式都支持直接控制手机，都必须先取得控制租约；截图或视频帧只证明观察结果，输入仍需新鲜几何和效果验证。
+## 选择与切换
 
-启动示例：
+优先遵循用户选择。没有偏好时，运行包支持按需截图时可为偶尔观察选择 `on_demand`；频繁观察、跟踪动画或预览选择
+`continuous`。若运行包缺少所选能力，说明缺失项并准备兼容运行包，不擅自切换模式。
+
+调用示例（多设备时额外提供从 `list_devices` 得到的 `device_id`）：
 
 ```json
 {"capture_mode":"on_demand","enable_control":true}
@@ -31,4 +44,18 @@ AI 选择规则：只需要在动作前后确认画面时用 `on_demand`；需�
 {"capture_mode":"continuous","enable_control":true}
 ```
 
-按需模式准备成功时，设备状态应为 `capturing=false`、`capabilities.screenshot=true`；持续模式应为 `capturing=true`。调用 `open_independent_window` 会请求可见预览并切换到持续采集，关闭预览后重新调用 `start_iphonemirror(capture_mode="on_demand")` 才会回到按需模式。当前按需模式仅支持 USB；无线观察需使用运行时支持的持续采集连接。
+切换时先释放控制租约；切到 `on_demand` 前还要关闭目标设备的独立预览。然后调用启动工具，
+检查外层 `capture_mode`、`devicePrepared`、内层 `device` 的准备结果，再取新快照。
+按需模式预期 `status.capturing=false` 且 `status.capabilities.screenshot=true`；
+持续模式预期 `status.capturing=true`。仅有状态字段不能代替成功截图。
+
+`enable_control=false` 允许仅按观察能力判断准备成功，不会关闭已有控制通道，也不会免除输入租约。
+持续采集的纯观察可不准备反控；按需截图复用 USB 控制通道，即使只观察也需要 Developer Mode/DDI。
+DDI 是匹配设备系统版本的 Developer Disk Image，首次准备可能需要下载。
+
+只有用户要求可见预览时才调用 `open_independent_window(device_id)`；先释放租约，
+该调用会切换到持续采集。关闭预览后不会自动恢复按需模式，需要再次显式启动 `on_demand`。
+应用和独立窗口可在 MCP 连接关闭后继续存在。
+
+当前按需截图仅支持 USB；无线观察使用运行时支持的持续采集连接，其可用性和输入能力需要单独验证。
+两种模式的输入都要求用户任务授权、控制租约、当前几何和操作后截图验证。

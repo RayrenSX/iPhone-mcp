@@ -6,6 +6,7 @@ import io
 import json
 import os
 import time
+import unicodedata
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -16,7 +17,8 @@ from mcp.types import ImageContent, TextContent, ToolAnnotations
 from PIL import Image as PillowImage, ImageChops, ImageStat
 from pydantic import BaseModel, ConfigDict, Field
 
-from .client import AutomationClient
+from .client import AutomationClient, AutomationError
+from .hub import register_hub_tools, unavailable
 from .runtime import RuntimeClient
 from .schema import LeanFastMCP
 from .vision import Frame, capture, image_transform, ocr_view, recognize, render, scroll_points, visible_elements
@@ -50,8 +52,9 @@ mcp = LeanFastMCP("iPhoneMirror", lifespan=lifespan, log_level="WARNING", instru
 start_iphonemirror starts the hidden app/API and prepares direct control plus observation.
 Choose capture_mode=on_demand for individual screenshots without continuous video, or
 capture_mode=continuous for a live video frame cache. on_demand is the default.
-Follow the user's mode preference. Otherwise choose on_demand for occasional
-before/after observations, continuous for frequent observations or animation tracking.
+Follow the user's mode preference. For a runtime that advertises onDemandCaptureVersion=1,
+use on_demand for occasional before/after observations. Mirract 1.8.5 and the
+published runtime use explicit continuous capture.
 On-demand avoids video streaming work but adds a device request per screenshot;
 continuous keeps frames available but consumes resources between observations.
 Explain the tradeoff if the user asks for help choosing. Release leases before
@@ -68,6 +71,9 @@ and release/reacquire control; never guess coordinates after rotation.
 Acquire control before input, renew before expiresAt and release when done.
 Dispatched means transport only: act once, inspect a fresh image to verify effects.
 Never retry input automatically after timeout/disconnection or unknown effects.
+For Device Hub use list_device_hub_actions and get_device_hub_capabilities after
+preparing CoreDevice control. Device Hub writes require the existing device lease
+and a specifically authorized operation. Stop device log subscriptions when finished.
 Text uses the phone clipboard; resolve any iOS Allow Paste prompt before more keys
 or clipboard changes. BLE may support keys only.
 OCR IDs describe text, not accessibility/button semantics; click_element requires
@@ -82,6 +88,7 @@ using get_setup_status(job_id, after_revision=revision, timeout=20); keep MCP co
 until terminal. Present actionRequired: connect_usb/replug_usb need a USB data cable,
 unlocked phone and Trust if offered; confirm_uac needs human Windows elevation;
 restart_windows needs saved work and a restart; select_device needs explicit selection.
+configure_runtime_path means correct or unset IPHONEMIRROR_EXE before retrying setup.
 Do not claim unseen prompts. Never uninstall healthy drivers or repeat uncertain
 transactions. DRIVER_INSTALL_FAILED/DRIVER_OUTCOME_UNKNOWN require diagnosis, not a
 retry loop. After setup verify startup, snapshot and controlReady; installation alone
@@ -91,7 +98,6 @@ READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=F
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=True,
                         idempotentHint=False, openWorldHint=False)
 MANAGE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
-
 
 def client(ctx: Context) -> RuntimeClient:
     return ctx.request_context.lifespan_context
@@ -171,10 +177,63 @@ async def list_devices(ctx: Context) -> dict:
 
 
 @mcp.tool(annotations=READ)
+async def get_device_details(device_id: str, ctx: Context) -> dict:
+    """Read one Mirract source's metadata, connection and capabilities without a CoreDevice bridge."""
+    api = client(ctx)
+    return await api.request("GET", api.path(device_id))
+
+
+@mcp.tool(annotations=READ)
 async def get_device_status(device_id: str, ctx: Context) -> dict:
     """Read online/capture/control state and geometry.version before operating."""
     api = client(ctx)
     return await api.request("GET", api.path(device_id, "/status"))
+
+
+@mcp.tool(annotations=READ)
+async def find_screen_text(device_id: str, text: Annotated[str, Field(min_length=1, max_length=100)],
+                           ctx: Context, timeout: Annotated[float, Field(ge=0, le=30)] = 0,
+                           interval: Annotated[float, Field(ge=0.25, le=5)] = 0.5) -> dict:
+    """Locate a unique phrase via Mirract OCR without returning screen contents or sending input.
+
+    Check once or poll for up to timeout seconds. A missing or ambiguous phrase
+    returns matched=false. On success x/y are native capture pixels. Inspect a
+    fresh snapshot before acting. Requires the Mirract OCR endpoint.
+    """
+    if (not text.strip() or any(unicodedata.category(c) == "Cc" for c in text)
+            or len(text.encode("utf-16-le")) > 200):
+        raise ValueError("Use a nonblank phrase of up to 100 UTF-16 units without control characters")
+    api = client(ctx)
+    deadline = time.monotonic() + timeout
+    polls = 0
+    while True:
+        polls += 1
+        try:
+            hit = await api.request("POST", api.path(device_id, "/ocr"), {"text": text})
+        except AutomationError as error:
+            if unavailable(error):
+                raise RuntimeError("RUNTIME_UPGRADE_REQUIRED: select a Mirract build with native OCR") from None
+            raise
+        version = hit.get("geometryVersion")
+        if type(hit.get("matched")) is not bool or not isinstance(version, str) or not version:
+            raise RuntimeError("INVALID_API_RESPONSE: expected a versioned OCR result")
+        result = {"matched": hit["matched"], "geometryVersion": version, "polls": polls}
+        if hit["matched"]:
+            x, y = hit.get("x"), hit.get("y")
+            if not all(type(v) in (int, float) and 0 <= v < 1 for v in (x, y)):
+                raise RuntimeError("INVALID_API_RESPONSE: invalid normalized OCR center")
+            status = await api.request("GET", api.path(device_id, "/status"))
+            geometry = status.get("geometry") or {}
+            if geometry.get("version") != version:
+                raise RuntimeError("GEOMETRY_CHANGED: refresh observation before operating")
+            w, h = geometry.get("width"), geometry.get("height")
+            if not all(type(v) is int and v > 0 for v in (w, h)):
+                raise RuntimeError("INVALID_API_RESPONSE: invalid capture dimensions")
+            return dict(result, x=x * w, y=y * h, coordinateSpace="capturePixels")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return result
+        await asyncio.sleep(min(interval, remaining))
 
 
 @mcp.tool(annotations=READ)
@@ -267,7 +326,7 @@ async def press_shortcut(device_id: str, shortcut: Shortcut, ctx: Context) -> di
     status = await api.request("GET", api.path(device_id, "/status"))
     shortcuts = status.get("capabilities", {}).get("shortcuts")
     if shortcuts is None:
-        raise RuntimeError("RUNTIME_UPGRADE_REQUIRED: install a runtime with the shortcut API; no input was sent")
+        raise RuntimeError("RUNTIME_UPGRADE_REQUIRED: shortcut API unavailable. On Mirract check press_device_button support. No input was sent")
     if shortcut not in shortcuts:
         raise RuntimeError("CAPABILITY_NOT_SUPPORTED: this connection does not support the requested shortcut; no input was sent")
     return await api.input(device_id, "shortcut", shortcut=shortcut)
@@ -506,6 +565,9 @@ async def wait_for(device_id: str, condition: Literal["text_exists", "text_absen
                                          max_width=max_width, extra=result)
             return result
         await asyncio.sleep(min(interval, max(0, deadline - time.monotonic())))
+
+
+register_hub_tools(mcp, READ, WRITE)
 
 
 def main():

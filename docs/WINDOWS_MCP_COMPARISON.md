@@ -1,5 +1,10 @@
 # Windows MCP 能力迁移研究
 
+[文档导航](README.md) · [当前工具参考](TOOLS.md)
+
+Windows MCP 对照来自当次本机安装的版本，并非对其所有后续版本的承诺。
+手机侧的当前接口以本仓库工具参考为准，真机证据见[验证索引](README.md#验证记录)。
+
 核对的是本机已安装且可调用的 Windows MCP：
 `%LOCALAPPDATA%/Programs/WindowsMCP/venv/Lib/site-packages/windows_mcp`。
 并非仅凭工具名设计。本次读了 `tools/input.py`、`tools/snapshot.py`、
@@ -36,7 +41,8 @@
 ## 实现差异
 
 Windows MCP 的元素 ID 来自 Windows UI Automation / 浏览器树。本项目 `element_id`
-来自当前原始截图的 OCR 文本行，明确带 `source: ocr`，不能判断该文字是否为可点击按钮。
+来自当前原始截图的 OCR 文本行，完整格式带 `source: ocr`，默认紧凑格式省略该字段，
+不能判断该文字是否为可点击按钮。
 引入快照 ID、30 秒有效期、几何检查及点击前重新识别，是为了避免复用错位的文字框。
 
 Windows MCP 会限制输出图像尺寸，因此显式给出坐标缩放比例。

@@ -5,6 +5,13 @@ import os
 from pathlib import Path
 
 
+def client_overrides() -> dict[str, str]:
+    """Forward explicit connection/runtime choices through the SDK's filtered environment."""
+    return {name: os.environ[name] for name in (
+        "IPHONEMIRROR_API_KEY", "IPHONEMIRROR_API_URL", "IPHONEMIRROR_EXE",
+    ) if name in os.environ}
+
+
 def configuration() -> tuple[str, str]:
     key = os.environ.get("IPHONEMIRROR_API_KEY", "")
     address = os.environ.get("IPHONEMIRROR_API_URL", "")
@@ -27,6 +34,9 @@ def configuration() -> tuple[str, str]:
                 settings = json.loads((folder / "settings.json").read_text(encoding="utf-8-sig"))
                 port = int(settings.get("AutomationApi", {}).get("Port", 17890))
                 address = f"http://127.0.0.1:{port}"
-            except (OSError, ValueError, TypeError):
+            except FileNotFoundError:
+                # A first background launch can use defaults without saving settings.
+                address = "http://127.0.0.1:17890"
+            except (OSError, ValueError, TypeError, AttributeError):
                 raise RuntimeError("Cannot read iPhoneMirror API settings; set IPHONEMIRROR_API_URL explicitly") from None
     return key, address or "http://127.0.0.1:17890"

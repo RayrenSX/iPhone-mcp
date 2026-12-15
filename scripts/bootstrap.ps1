@@ -2,6 +2,7 @@
 param(
     [string]$Python,
     [string]$MirrorPath,
+    [switch]$Mirract,
     [string]$Proxy,
     [ValidateSet('on_demand', 'continuous')][string]$CaptureMode = 'continuous',
     [switch]$SkipCodex,
@@ -13,6 +14,10 @@ $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Bootstrap requires Windows 10/11 x64.' }
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $setupArgs = @{ EnableAutomationApi = $true; CaptureMode = $CaptureMode }
+if ($Mirract) {
+    if ($CaptureMode -ne 'continuous') { throw 'Mirract requires -CaptureMode continuous.' }
+    $setupArgs.DeviceHubRuntime = $true
+}
 if ($SkipCodex) { $setupArgs.SkipCodex = $true }
 $setupArgs.SkipDoctor = $true
 if ($OpenDriverManager) { throw 'GUI driver setup was removed. Run bootstrap without -OpenDriverManager for headless setup.' }
@@ -36,18 +41,25 @@ if (-not $Python -and -not (Test-Path -LiteralPath (Join-Path $repoRoot '.venv/S
     }
 }
 if ($Python) { $setupArgs.Python = $Python }
-$running = @(Get-Process iPhoneMirror -ErrorAction SilentlyContinue)
+$sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$running = @(Get-Process iPhoneMirror -ErrorAction SilentlyContinue | Where-Object SessionId -EQ $sessionId)
 if ($MirrorPath) {
     $setupArgs.MirrorPath = $MirrorPath
 } elseif ($running.Count -gt 0) {
     $MirrorPath = $running[0].Path
-    if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $MirrorPath -Parent) 'mcp-runtime.json'))) {
+    if ($Mirract) {
+        $pin = Get-Content -Raw -LiteralPath "$PSScriptRoot/../src/iphonemirror_mcp/mirract.json" | ConvertFrom-Json
+        if ((Get-FileHash -LiteralPath $MirrorPath -Algorithm SHA256).Hash -ine $pin.appSha256) {
+            throw 'Specify -Mirract -MirrorPath with the running Mirract executable, or exit it normally to use the pinned release.'
+        }
+    }
+    elseif (-not (Test-Path -LiteralPath (Join-Path (Split-Path $MirrorPath -Parent) 'mcp-runtime.json'))) {
         throw 'An older iPhoneMirror is running. Close it normally and rerun bootstrap to install the background runtime.'
     }
     Write-Host 'Using the running MCP-compatible iPhoneMirror.'
     $setupArgs.MirrorPath = $MirrorPath
 } else {
-    $runtimeArgs = @{}
+    $runtimeArgs = @{ Mirract = $Mirract }
     if ($Proxy) { $runtimeArgs.Proxy = $Proxy }
     $MirrorPath = & "$PSScriptRoot/install-runtime.ps1" @runtimeArgs
     $setupArgs.MirrorPath = $MirrorPath

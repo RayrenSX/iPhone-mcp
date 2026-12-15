@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$TargetDirectory = (Join-Path $env:LOCALAPPDATA 'iPhone-mcp/runtime/v0.2.1'),
+    [string]$TargetDirectory,
+    [switch]$Mirract,
     [string]$Proxy
 )
 $ErrorActionPreference = 'Stop'
@@ -13,12 +14,27 @@ if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem -or 
 $releaseTag = 'runtime-v0.2.1'
 $assetName = 'iPhoneMirror-mcp-runtime-v0.2.1-win-x64.zip'
 $releaseUrl = "https://github.com/RayrenSX/iPhone-mcp/releases/download/$releaseTag"
+if ($Mirract) {
+    $pin = Get-Content -Raw -LiteralPath "$PSScriptRoot/../src/iphonemirror_mcp/mirract.json" | ConvertFrom-Json
+    $releaseTag = $pin.tag
+    $assetName = $pin.asset
+    $releaseUrl = "https://github.com/RayrenSX/iPhoneMirror/releases/download/$releaseTag"
+}
+if (-not $TargetDirectory) {
+    $subfolder = if ($Mirract) { "mirract-$releaseTag" } else { 'v0.2.1' }
+    $TargetDirectory = Join-Path $env:LOCALAPPDATA "iPhone-mcp/runtime/$subfolder"
+}
+function Test-MirractPayload([string]$Folder) {
+    Test-ReleaseChecksum (Join-Path $Folder 'iPhoneMirror.exe') $pin.appSha256 | Out-Null
+    Test-ReleaseChecksum (Join-Path $Folder 'iPhoneMirror.Driver.exe') $pin.driverSha256 | Out-Null
+}
 $destination = [IO.Path]::GetFullPath($TargetDirectory)
 $receiptPath = Join-Path $destination 'install-receipt.json'
 if (Test-Path -LiteralPath $receiptPath) {
     $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
     $existingExe = Join-Path $destination 'app/iPhoneMirror.exe'
     if ($receipt.releaseTag -eq $releaseTag -and (Test-Path -LiteralPath $existingExe) -and (Test-Path -LiteralPath (Join-Path $destination 'app/iPhoneMirror.Driver.exe'))) {
+        if ($Mirract) { Test-MirractPayload (Split-Path $existingExe -Parent) }
         Write-Host "Using downloaded runtime $releaseTag."
         return $existingExe
     }
@@ -35,10 +51,14 @@ function Get-RuntimeFile([string]$Uri, [string]$OutputPath) {
     if ($LASTEXITCODE -ne 0) { throw 'Runtime download failed through both direct and proxy routes.' }
 }
 Write-Host "Downloading iPhone-mcp background runtime $releaseTag; no drivers are changed."
-$manifestPath = Join-Path $destination ('manifest-' + [guid]::NewGuid().ToString('N') + '.txt')
-Get-RuntimeFile "$releaseUrl/SHA256SUMS.txt" $manifestPath
-$manifest = Get-Content -LiteralPath $manifestPath -Raw
-$expected = Get-ReleaseChecksum "$manifest" $assetName
+if ($Mirract) {
+    $expected = $pin.sha256
+} else {
+    $manifestPath = Join-Path $destination ('manifest-' + [guid]::NewGuid().ToString('N') + '.txt')
+    Get-RuntimeFile "$releaseUrl/SHA256SUMS.txt" $manifestPath
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw
+    $expected = Get-ReleaseChecksum "$manifest" $assetName
+}
 $archivePath = Join-Path $destination $assetName
 if (-not (Test-Path -LiteralPath $archivePath) -or (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash -ne $expected) {
     $temporaryPath = "$archivePath.download"
@@ -53,6 +73,7 @@ $extractPath = Join-Path $destination ('extract-' + [guid]::NewGuid().ToString('
 Expand-Archive -LiteralPath $archivePath -DestinationPath $extractPath
 $executables = @(Get-ChildItem -LiteralPath $extractPath -Recurse -Filter iPhoneMirror.exe)
 if ($executables.Count -ne 1) { throw 'The official archive must contain exactly one iPhoneMirror.exe.' }
+if ($Mirract) { Test-MirractPayload $executables[0].Directory.FullName }
 $appPath = Join-Path $destination 'app'
 if (Test-Path -LiteralPath $appPath) { throw 'An incomplete/existing app directory is present. Choose another -TargetDirectory; existing files were preserved.' }
 Move-Item -LiteralPath $executables[0].Directory.FullName -Destination $appPath

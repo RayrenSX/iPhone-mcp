@@ -1,6 +1,7 @@
 """Diagnostic readiness must reflect evidence and not expose screen/device data."""
 import importlib.util
 import json
+import os
 import unittest
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -20,6 +21,16 @@ def result(data, *, error=False, image=False):
 
 
 class DoctorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_explicit_connection_overrides_reach_the_stdio_child(self):
+        overrides = {"IPHONEMIRROR_API_KEY": "fixture-key", "IPHONEMIRROR_API_URL": "http://127.0.0.1:12345",
+                     "IPHONEMIRROR_EXE": "fixture-runtime"}
+        with patch.dict(os.environ, {**overrides, "UNRELATED_SECRET": "unrelated"}, clear=True), patch.object(
+            doctor, "StdioServerParameters", wraps=doctor.StdioServerParameters
+        ) as parameters:
+            report = await self.diagnose([])
+        self.assertEqual(parameters.call_args.kwargs["env"], overrides)
+        self.assertNotIn("fixture-key", json.dumps(report))
+
     async def diagnose(self, devices, *, screenshot=True, ocr=False, fail=False):
         calls = []
 

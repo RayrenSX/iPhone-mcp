@@ -12,11 +12,14 @@ import win32crypt
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from iphonemirror_mcp.credentials import client_overrides
+
 
 async def run(resume=False):
     folder = Path(__file__).resolve().parents[1] / "artifacts/text-probe"
     folder.mkdir(parents=True, exist_ok=True)
-    params = StdioServerParameters(command=sys.executable, args=["-m", "iphonemirror_mcp", "--local-key-store"])
+    params = StdioServerParameters(command=sys.executable, args=["-m", "iphonemirror_mcp", "--local-key-store"],
+                                  env=client_overrides())
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()

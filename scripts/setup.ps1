@@ -3,6 +3,7 @@ param(
     [string]$Python,
     [string]$MirrorPath,
     [ValidateSet('on_demand', 'continuous')][string]$CaptureMode = 'continuous',
+    [switch]$DeviceHubRuntime,
     [switch]$EnableAutomationApi,
     [switch]$SkipCodex,
     [switch]$SkipDoctor
@@ -10,6 +11,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'This setup requires Windows 10/11 x64.' }
+if ($DeviceHubRuntime -and (-not $MirrorPath -or $CaptureMode -ne 'continuous')) {
+    throw 'Specify -MirrorPath for a known Device Hub build and select continuous capture.'
+}
 
 function Run-Checked([string]$Command, [string[]]$Arguments) {
     & $Command @Arguments
@@ -17,22 +21,43 @@ function Run-Checked([string]$Command, [string[]]$Arguments) {
 }
 
 $managedRuntime = $false
-if (-not $MirrorPath) {
-    $currentApp = Get-Process iPhoneMirror -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($currentApp) { $MirrorPath = $currentApp.Path }
+$runtimeFolder = Join-Path $env:LOCALAPPDATA 'iPhone-mcp'
+$runtimeRecord = Join-Path $runtimeFolder 'runtime.json'
+$saved = $null
+if (Test-Path -LiteralPath $runtimeRecord -PathType Leaf) {
+    try { $saved = Get-Content -LiteralPath $runtimeRecord -Raw | ConvertFrom-Json }
+    catch { Write-Verbose 'Could not read the saved iPhoneMirror runtime selection.' }
 }
+$sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$running = @(Get-Process iPhoneMirror -ErrorAction SilentlyContinue | Where-Object SessionId -EQ $sessionId)
+if (-not $MirrorPath) {
+    if ($saved.deviceHubSha256 -and $saved.executable) { $MirrorPath = $saved.executable }
+    elseif ($running.Count -gt 0) { $MirrorPath = $running[0].Path }
+}
+$savedDigest = $null
 if ($MirrorPath) {
     $mirrorExe = (Resolve-Path -LiteralPath $MirrorPath).Path
-    $managedRuntime = Test-Path -LiteralPath (Join-Path (Split-Path $mirrorExe -Parent) 'mcp-runtime.json')
-    if (-not (Get-Process iPhoneMirror -ErrorAction SilentlyContinue)) {
-        if ($managedRuntime) { Start-Process -FilePath $mirrorExe -ArgumentList '--automation-background' -WindowStyle Hidden }
+    if ($DeviceHubRuntime -and [IO.Path]::GetFileName($mirrorExe) -ine 'iPhoneMirror.exe') {
+        throw '-MirrorPath must point to the selected Device Hub build of iPhoneMirror.exe.'
+    }
+    $hasRuntimeMarker = Test-Path -LiteralPath (Join-Path (Split-Path $mirrorExe -Parent) 'mcp-runtime.json')
+    if (-not $DeviceHubRuntime -and $saved.deviceHubSha256 -and $saved.executable -eq $mirrorExe) {
+        $savedDigest = $saved.deviceHubSha256
+        if ((Get-FileHash -LiteralPath $mirrorExe -Algorithm SHA256).Hash -ine $savedDigest) {
+            throw 'The saved Device Hub build changed. Rerun setup.ps1 with -DeviceHubRuntime and -MirrorPath.'
+        }
+    }
+    $managedRuntime = $DeviceHubRuntime -or $hasRuntimeMarker -or [bool]$savedDigest
+    if ($managedRuntime -and ($running | Where-Object { $_.Path -ne $mirrorExe })) {
+        throw 'Close the other iPhoneMirror installation normally before selecting this Device Hub build.'
+    }
+    if (-not $running -or $DeviceHubRuntime) {
+        if ($managedRuntime) {
+            Start-Process -FilePath $mirrorExe -ArgumentList '--automation-background' `
+                -WorkingDirectory (Split-Path $mirrorExe -Parent) -WindowStyle Hidden
+        }
         else { Start-Process -FilePath $mirrorExe -WindowStyle Hidden }
         Start-Sleep -Seconds 3
-    }
-    if ($managedRuntime) {
-        $runtimeFolder = Join-Path $env:LOCALAPPDATA 'iPhone-mcp'
-        New-Item -ItemType Directory -Path $runtimeFolder -Force | Out-Null
-        @{ executable = $mirrorExe } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runtimeFolder 'runtime.json') -Encoding UTF8
     }
 }
 if ($EnableAutomationApi -and -not $managedRuntime) { & "$PSScriptRoot/enable-api.ps1" }
@@ -58,6 +83,56 @@ if (-not (Test-Path -LiteralPath $venvPython)) {
 }
 Run-Checked $venvPython @('-m', 'pip', 'install', '-e', $repoRoot)
 Run-Checked $venvPython @('-m', 'pip', 'check')
+
+if ($managedRuntime) {
+    $runtimeConfig = @{ executable = $mirrorExe }
+    if ($savedDigest) { $runtimeConfig.deviceHubSha256 = $savedDigest }
+    if ($DeviceHubRuntime) {
+        @'
+import asyncio
+import os
+from iphonemirror_mcp.runtime import RuntimeClient
+
+async def probe():
+    os.environ['IPHONEMIRROR_LOCAL_KEY_STORE'] = '1'
+    os.environ.pop('IPHONEMIRROR_API_KEY', None)
+    os.environ.pop('IPHONEMIRROR_API_URL', None)
+    client = RuntimeClient()
+    try:
+        for _ in range(10):
+            try:
+                status = await client.app_status()
+                catalog = await client.request('GET', 'hub/actions', timeout=3)
+                actions = catalog.get('actions')
+                if (status.get('managementVersion') == 1 and status.get('background')
+                        and status.get('apiRunning') and not status.get('mainWindowVisible')
+                        and isinstance(actions, dict) and 'capabilities' in actions):
+                    return
+            except (RuntimeError, ValueError):
+                pass
+            await asyncio.sleep(0.5)
+        raise SystemExit('Could not verify the running Device Hub API in background mode.')
+    finally:
+        await client.close()
+
+asyncio.run(asyncio.wait_for(probe(), timeout=25))
+'@ | & $venvPython -
+        if ($LASTEXITCODE -ne 0) { throw 'Could not verify the selected Device Hub runtime.' }
+        $verifiedProcess = Get-Process iPhoneMirror -ErrorAction SilentlyContinue |
+            Where-Object { $_.SessionId -eq $sessionId -and $_.Path -eq $mirrorExe }
+        if (-not $verifiedProcess) { throw 'The selected iPhoneMirror executable did not remain running.' }
+        $runtimeConfig.deviceHubSha256 = (Get-FileHash -LiteralPath $mirrorExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    New-Item -ItemType Directory -Path $runtimeFolder -Force | Out-Null
+    $temporaryRecord = Join-Path $runtimeFolder ([Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($temporaryRecord, ($runtimeConfig | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+        if (Test-Path -LiteralPath $runtimeRecord) { [IO.File]::Replace($temporaryRecord, $runtimeRecord, [NullString]::Value) }
+        else { [IO.File]::Move($temporaryRecord, $runtimeRecord) }
+    } finally {
+        if (Test-Path -LiteralPath $temporaryRecord) { Remove-Item -LiteralPath $temporaryRecord }
+    }
+}
 
 $artifactDir = Join-Path $repoRoot 'artifacts'
 New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null

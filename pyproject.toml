@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "iphone-mcp"
-version = "0.2.1"
-description = "MCP tools for the iPhoneMirror local Automation API"
+version = "0.3.0"
+description = "MCP tools for the Mirract (iPhoneMirror) local Automation API and Device Hub"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "GPL-3.0-only"

@@ -1,5 +1,9 @@
 # 干净 Windows 首次使用测试
 
+> 历史记录，使用当时公开的 runtime-v0.2.0。下表“不会下载”和手动驱动管理器流程仅描述
+> 当次版本；当前启动工具可创建运行包安装任务，bootstrap 已使用无界面驱动入口。
+> 当前步骤见[安装指南](SETUP.md)，后续驱动首装结果见[驱动验证](HEADLESS_DRIVER_VALIDATION.md)。
+
 2026-10-10，在本机创建独立 VirtualBox Windows 11 企业评估版虚拟机，
 验证首次安装与真实 stdio MCP 调用。结果：安装与 MCP/API 接入通过，
 USB 真机采集失败，未完成“零驱动 Windows → 截图与控制可用”的全流程。

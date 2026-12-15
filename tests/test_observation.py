@@ -10,7 +10,8 @@ from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
-from iphonemirror_mcp.server import click_element, observation, snapshot, wait_for
+from iphonemirror_mcp.client import AutomationError
+from iphonemirror_mcp.server import click_element, find_screen_text, observation, snapshot, wait_for
 from iphonemirror_mcp.vision import Frame, render
 
 
@@ -55,6 +56,35 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         for mock_patch in self.patches:
             mock_patch.start()
             self.addCleanup(mock_patch.stop)
+
+    async def test_native_ocr_polls_without_transferring_frames(self):
+        miss = {"matched": False, "geometryVersion": "v1"}
+        hit = {**miss, "matched": True, "x": .25, "y": .75}
+        self.api.request.side_effect = [miss, miss, hit, self.frame.status]
+        self.assertFalse((await find_screen_text("phone", "Find", self.ctx))["matched"])
+        with patch("iphonemirror_mcp.server.asyncio.sleep", new_callable=AsyncMock):
+            result = await find_screen_text("phone", "Find", self.ctx, timeout=2)
+        self.assertEqual(result, {"matched": True, "polls": 2, "geometryVersion": "v1",
+                                  "x": 30, "y": 180, "coordinateSpace": "capturePixels"})
+        self.capture.assert_not_awaited()
+        self.api.input.assert_not_awaited()
+
+    async def test_native_ocr_rejects_bad_queries_results_and_geometry(self):
+        for phrase in [" ", "line\nbreak", "😀" * 51]:
+            with self.assertRaises(ValueError):
+                await find_screen_text("phone", phrase, self.ctx)
+        self.api.request.assert_not_awaited()
+        hit = {"matched": True, "geometryVersion": "stale", "x": .3, "y": .8}
+        for x in [True, 1, -.01, None, float("nan")]:
+            self.api.request.return_value = dict(hit, x=x)
+            with self.assertRaisesRegex(RuntimeError, "INVALID_API_RESPONSE"):
+                await find_screen_text("phone", "Test", self.ctx)
+        self.api.request.side_effect = [hit, self.frame.status, AutomationError("INVALID_REQUEST", "unknown", 404),
+                                        AutomationError("RATE_LIMITED", "busy", 429)]
+        for code in ["GEOMETRY_CHANGED", "RUNTIME_UPGRADE_REQUIRED", "RATE_LIMITED"]:
+            with self.assertRaisesRegex(RuntimeError, code):
+                await find_screen_text("phone", "Test", self.ctx, timeout=5)
+        self.api.input.assert_not_awaited()
 
     async def test_crop_filters_text_without_renumbering_or_rounding_internal_coordinates(self):
         original = copy.deepcopy(self.ocr)

@@ -7,6 +7,8 @@ from datetime import timedelta
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from iphonemirror_mcp.credentials import client_overrides
+
 
 def payload(result):
     if result.isError:
@@ -19,7 +21,7 @@ async def diagnose():
     stage = "mcp_start"
     try:
         params = StdioServerParameters(command=sys.executable,
-            args=["-m", "iphonemirror_mcp", "--local-key-store"])
+            args=["-m", "iphonemirror_mcp", "--local-key-store"], env=client_overrides())
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=35)) as session:
                 await session.initialize()
@@ -53,7 +55,7 @@ async def diagnose():
                 report["ready"] = any(d["screenshot"] for d in report["devices"])
                 report["controlReady"] = any(d["screenshot"] and d["controlAvailable"] for d in report["devices"])
                 if not report["ready"]:
-                    report["action"] = "Connect/unlock/trust a device and call start_iphonemirror for on-demand screenshots; rerun doctor."
+                    report["action"] = "Connect/unlock/trust a device, call start_iphonemirror with the runtime's supported capture mode, then rerun doctor."
     except Exception:
         # Server logs may show a local diagnostic, but JSON never includes arbitrary exceptions/secrets.
         report["failedStage"] = stage

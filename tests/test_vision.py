@@ -46,9 +46,24 @@ class StateTests(unittest.IsolatedAsyncioTestCase):
         for after in [{"width": 120, "height": 240, "version": "new"},
                       {"width": 130, "height": 240, "version": "old"}]:
             api = SimpleNamespace(path=lambda d,s:s, request=AsyncMock(side_effect=[
-                {"geometry": {"version": "old"}}, fixture(), {"geometry": after}]))
+                {"geometry": {"version": "old"}}, (fixture(), None), {"geometry": after}]))
             with self.assertRaisesRegex(RuntimeError, "GEOMETRY_CHANGED"):
                 await capture(api, "phone")
+
+    async def test_header_avoids_redundant_status_and_never_accepts_unversioned_frame(self):
+        status = {"geometry": {"version": "v1", "width": 120, "height": 240}}
+        shot = fixture(), "v1"
+        api = SimpleNamespace(path=lambda d, s: s, request=AsyncMock(side_effect=[
+            status, shot, status, shot, status, (fixture(), "old"), status,
+            (fixture(), None), status, status, (fixture(), None), status]))
+        await capture(api, "phone")
+        await capture(api, "phone")
+        self.assertEqual(api.request.await_count, 5)
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "GEOMETRY_CHANGED"):
+                await capture(api, "phone")
+        await capture(api, "phone")
+        self.assertEqual(api.request.await_count, 12)
 
     async def test_click_rechecks_text_location_before_dispatch(self):
         element = {"id": 0, "text": "Button", "center": [40, 50], "bounds": [20, 30, 60, 70]}

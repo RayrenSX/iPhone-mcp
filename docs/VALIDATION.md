@@ -1,5 +1,8 @@
 # 2026-10-10 本机直接验证
 
+> 历史验证记录：本报告分别记录 v0.2.0 与更早 v0.1 的本机结果，工具数、测试数和运行包
+> 行为均以当次版本为准。当前安装请用[安装指南](SETUP.md)，其他阶段证据见[文档导航](README.md#验证记录)。
+
 ## v0.2.0 后台启动与独立窗口
 
 通过官方 Python MCP stdio 客户端实际枚举25个工具。冷启动 `start_iphonemirror` 后，
@@ -17,12 +20,14 @@
 GitHub Actions 在 Python 3.11 和3.13的 Windows 测试、wheel构建及 PowerShell 校验均通过。
 以下 v0.1 历史验证使用旧运行包和22个工具，保留原始证据范围。
 
-测试时间使用 Asia/Shanghai。测试对象为真实 USB iPhone，原始投屏尺寸为 **1082×2340**。
+## v0.1 截图与输入验证
+
+以下测试时间使用 Asia/Shanghai。测试对象为真实 USB iPhone，原始投屏尺寸为 **1082×2340**。
 第二台 USB 设备被枚举到，但没有启用投屏或反控，未向其发送输入。
 
-## 已确认的结果
+### 已确认的结果
 
-### 新用户安装入口补充验证
+#### 新用户安装入口补充验证
 
 `scripts/bootstrap.ps1` 已补齐 Python 检测/winget 安装路径及设备运行时下载入口。
 实际执行 `install-runtime.ps1` 下载官方 `v1.8.5-pre2` ZIP、按官方 Release 清单验证
@@ -77,7 +82,7 @@ Windows PowerShell 5.1 通过主程序 UI 启用 API、安装包、检查依赖�
 设备 opaque ID 可能包含来源身份信息，原始 Codex/HTTP 测试日志只留在忽略目录，
 不要直接公开整份日志或个人屏幕截图。
 
-## 实测中发现的条件
+### 实测中发现的条件
 
 首次 CLI 验证在 `read-only` 下，查询与截图成功，`acquire_control` / `release_control`
 被 CLI 权限策略拒绝：`MCP tool call requires approval, but approval policy is never`。
@@ -102,7 +107,7 @@ OCR 英文包未识别中文“允许粘贴”按钮，单凭英文 OCR 没有�
 未向其他应用提交文本/消息，没有通过 Safari 发起测试词的搜索；最后退出地址编辑。
 Automation API、有线反控和投屏保留启用，MCP 控制租约在每个显式测试的 finally 中释放。
 
-## 没有验证或没有实现
+### 没有验证或没有实现
 
 - 无线/BLE 输入、多设备并发控制、旋转或分辨率变化时的真机行为。
 - 语义可访问性树、元素 enabled/focused、前台应用 bundle ID、应用启动/终止。
